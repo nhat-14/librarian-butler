@@ -12,6 +12,8 @@ const filterButtons = document.querySelectorAll(".filter-button");
 
 let books = [];
 let movies = [];
+let baselineBooks = [];
+let baselineMovies = [];
 let currentMovieFilter = "all";
 
 function normalizeMovie(movie) {
@@ -129,6 +131,8 @@ async function initializeLibrary() {
   const markdownMovies = await loadMoviesFromMarkdown();
   books = markdownBooks;
   movies = markdownMovies;
+  baselineBooks = markdownBooks.map(compactBook);
+  baselineMovies = markdownMovies.map(compactMovie);
   renderLibrary();
   renderMovies();
 }
@@ -158,6 +162,37 @@ function inferRepositoryFromLocation() {
   };
 }
 
+function compactBook(book) {
+  return {
+    id: String(book.id),
+    title: String(book.title),
+    author: String(book.author),
+    totalPages: Number(book.totalPages),
+    pagesRead: String(book.pagesRead ?? ""),
+  };
+}
+
+function compactMovie(movie) {
+  return {
+    id: String(movie.id),
+    title: String(movie.title),
+    year: movie.year ? Number(movie.year) : null,
+    status: String(movie.status),
+  };
+}
+
+// Compares two compact lists by id and returns only what changed,
+// so the generated issue URL stays short no matter how large the library grows.
+function diffById(baseline, current) {
+  const baselineById = new Map(baseline.map((item) => [item.id, JSON.stringify(item)]));
+  const currentIds = new Set(current.map((item) => item.id));
+
+  return {
+    upsert: current.filter((item) => baselineById.get(item.id) !== JSON.stringify(item)),
+    remove: baseline.map((item) => item.id).filter((id) => !currentIds.has(id)),
+  };
+}
+
 function createWebsiteUpdateIssue() {
   const { owner, repo } = inferRepositoryFromLocation();
   if (!owner || !repo) {
@@ -165,36 +200,35 @@ function createWebsiteUpdateIssue() {
     return;
   }
 
-  const compactBooks = books.map((book) => ({
-    id: String(book.id),
-    title: String(book.title),
-    author: String(book.author),
-    totalPages: Number(book.totalPages),
-    pagesRead: String(book.pagesRead ?? ""),
-  }));
+  const booksDelta = diffById(baselineBooks, books.map(compactBook));
+  const moviesDelta = diffById(baselineMovies, movies.map(compactMovie));
 
-  const compactMovies = movies.map((movie) => ({
-    id: String(movie.id),
-    title: String(movie.title),
-    year: movie.year ? Number(movie.year) : null,
-    status: String(movie.status),
-  }));
+  const hasChanges =
+    booksDelta.upsert.length > 0 ||
+    booksDelta.remove.length > 0 ||
+    moviesDelta.upsert.length > 0 ||
+    moviesDelta.remove.length > 0;
+  if (!hasChanges) {
+    window.alert("No changes to publish.");
+    return;
+  }
 
   const issueTitle = `[website-update] Library data update (${new Date().toISOString().slice(0, 10)})`;
   const issueBody = [
     "This issue was generated from the website UI.",
     "",
-    "Please keep the markers unchanged.",
+    "Please keep the markers unchanged. Only changed items are included;",
+    "they are merged into the existing data files.",
     "",
     "<!-- BOOKS_JSON_START -->",
     "```json",
-    JSON.stringify(compactBooks, null, 2),
+    JSON.stringify(booksDelta, null, 2),
     "```",
     "<!-- BOOKS_JSON_END -->",
     "",
     "<!-- MOVIES_JSON_START -->",
     "```json",
-    JSON.stringify(compactMovies, null, 2),
+    JSON.stringify(moviesDelta, null, 2),
     "```",
     "<!-- MOVIES_JSON_END -->",
   ].join("\n");

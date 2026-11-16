@@ -65,69 +65,123 @@ jobs:
               return;
             }
 
-            if (!Array.isArray(parsedBooks)) {
-              await commentOnIssue("Books payload must be a JSON array.");
+            function isDeltaPayload(payload) {
+              return (
+                payload !== null &&
+                typeof payload === "object" &&
+                !Array.isArray(payload) &&
+                (Array.isArray(payload.upsert) || Array.isArray(payload.remove))
+              );
+            }
+
+            if (!Array.isArray(parsedBooks) && !isDeltaPayload(parsedBooks)) {
+              await commentOnIssue("Books payload must be a JSON array or an object with `upsert`/`remove` arrays.");
               return;
             }
 
-            if (!Array.isArray(parsedMovies)) {
-              await commentOnIssue("Movies payload must be a JSON array.");
+            if (!Array.isArray(parsedMovies) && !isDeltaPayload(parsedMovies)) {
+              await commentOnIssue("Movies payload must be a JSON array or an object with `upsert`/`remove` arrays.");
               return;
             }
 
-            const books = parsedBooks
-              .map((book) => {
-                const totalPages = Number(book?.totalPages);
-                if (
-                  typeof book?.title !== "string" ||
-                  typeof book?.author !== "string" ||
-                  !Number.isFinite(totalPages) ||
-                  totalPages < 1
-                ) {
-                  return null;
+            function parseJsonBlock(markdown) {
+              const match = markdown.match(/```json\s*([\s\S]*?)```/i);
+              if (!match) {
+                return [];
+              }
+              try {
+                const parsed = JSON.parse(match[1]);
+                return Array.isArray(parsed) ? parsed : [];
+              } catch {
+                return [];
+              }
+            }
+
+            // Legacy issues carry the full list; newer issues carry only the
+            // changed items, which get merged into the existing file contents.
+            function applyPayload(payload, existing) {
+              if (Array.isArray(payload)) {
+                return payload;
+              }
+
+              const upsert = Array.isArray(payload.upsert) ? payload.upsert : [];
+              const remove = Array.isArray(payload.remove) ? payload.remove : [];
+              const byId = new Map(
+                existing
+                  .filter((item) => item && item.id !== undefined)
+                  .map((item) => [String(item.id), item])
+              );
+
+              for (const item of upsert) {
+                if (item && item.id !== undefined) {
+                  byId.set(String(item.id), item);
                 }
+              }
 
-                let pagesRead = String(book?.pagesRead ?? "").trim();
+              for (const id of remove) {
+                byId.delete(String(id));
+              }
 
-                // Backward compatibility for older payloads that still send currentPages.
-                if (!pagesRead) {
-                  const currentPagesRaw = Number(book?.currentPages ?? 0);
-                  if (Number.isFinite(currentPagesRaw) && currentPagesRaw > 0) {
-                    const clampedPages = Math.min(Math.max(currentPagesRaw, 0), totalPages);
-                    pagesRead = `1-${clampedPages}`;
+              return [...byId.values()];
+            }
+
+            function normalizeBooks(rawBooks) {
+              return rawBooks
+                .map((book) => {
+                  const totalPages = Number(book?.totalPages);
+                  if (
+                    typeof book?.title !== "string" ||
+                    typeof book?.author !== "string" ||
+                    !Number.isFinite(totalPages) ||
+                    totalPages < 1
+                  ) {
+                    return null;
                   }
-                }
 
-                return {
-                  id: String(book?.id ?? `book-${Date.now()}`),
-                  title: book.title,
-                  author: book.author,
-                  totalPages,
-                  pagesRead,
-                };
-              })
-              .filter(Boolean);
+                  let pagesRead = String(book?.pagesRead ?? "").trim();
 
-            const movies = parsedMovies
-              .map((movie) => {
-                if (typeof movie?.title !== "string") {
-                  return null;
-                }
+                  // Backward compatibility for older payloads that still send currentPages.
+                  if (!pagesRead) {
+                    const currentPagesRaw = Number(book?.currentPages ?? 0);
+                    if (Number.isFinite(currentPagesRaw) && currentPagesRaw > 0) {
+                      const clampedPages = Math.min(Math.max(currentPagesRaw, 0), totalPages);
+                      pagesRead = `1-${clampedPages}`;
+                    }
+                  }
 
-                const normalizedStatus = String(movie?.status ?? "want-to-watch").trim();
-                const status = normalizedStatus === "watched" ? "watched" : "want-to-watch";
-                const yearNumber = movie?.year === null || movie?.year === undefined || movie?.year === ""
-                  ? null
-                  : Number(movie?.year);
+                  return {
+                    id: String(book?.id ?? `book-${Date.now()}`),
+                    title: book.title,
+                    author: book.author,
+                    totalPages,
+                    pagesRead,
+                  };
+                })
+                .filter(Boolean);
+            }
 
-                return {
-                  id: String(movie?.id ?? `movie-${Date.now()}`),
-                  title: movie.title,
-                  year: Number.isFinite(yearNumber) ? yearNumber : null,
-                  status,
-                };
-              })
-              .filter(Boolean);
+            function normalizeMovies(rawMovies) {
+              return rawMovies
+                .map((movie) => {
+                  if (typeof movie?.title !== "string") {
+                    return null;
+                  }
+
+                  const normalizedStatus = String(movie?.status ?? "want-to-watch").trim();
+                  const status = normalizedStatus === "watched" ? "watched" : "want-to-watch";
+                  const yearNumber = movie?.year === null || movie?.year === undefined || movie?.year === ""
+                    ? null
+                    : Number(movie?.year);
+
+                  return {
+                    id: String(movie?.id ?? `movie-${Date.now()}`),
+                    title: movie.title,
+                    year: Number.isFinite(yearNumber) ? yearNumber : null,
+                    status,
+                  };
+                })
+                .filter(Boolean);
+            }
 
             const branch = `website-update-issue-${issue.number}`;
 
@@ -157,6 +211,26 @@ jobs:
               });
             }
 
+            const existingFile = await github.rest.repos.getContent({
+              owner,
+              repo,
+              path: "data/books.md",
+              ref: branch
+            });
+
+            const existingMoviesFile = await github.rest.repos.getContent({
+              owner,
+              repo,
+              path: "data/movies.md",
+              ref: branch
+            });
+
+            const existingBooks = parseJsonBlock(Buffer.from(existingFile.data.content, "base64").toString("utf8"));
+            const existingMovies = parseJsonBlock(Buffer.from(existingMoviesFile.data.content, "base64").toString("utf8"));
+
+            const books = normalizeBooks(applyPayload(parsedBooks, existingBooks));
+            const movies = normalizeMovies(applyPayload(parsedMovies, existingMovies));
+
             const booksMarkdown = [
               "# Books Database",
               "",
@@ -183,13 +257,6 @@ jobs:
               "",
             ].join("\n");
 
-            const existingFile = await github.rest.repos.getContent({
-              owner,
-              repo,
-              path: "data/books.md",
-              ref: branch
-            });
-
             await github.rest.repos.createOrUpdateFileContents({
               owner,
               repo,
@@ -198,13 +265,6 @@ jobs:
               content: Buffer.from(booksMarkdown).toString("base64"),
               sha: existingFile.data.sha,
               branch
-            });
-
-            const existingMoviesFile = await github.rest.repos.getContent({
-              owner,
-              repo,
-              path: "data/movies.md",
-              ref: branch
             });
 
             await github.rest.repos.createOrUpdateFileContents({
