@@ -101,6 +101,12 @@ Edit the JSON block below to update movie information.
     "title": "The Hateful Eight",
     "year": 2015,
     "status": "watched"
+  },
+  {
+    "id": "movie-758770f1-e98b-4555-a94b-ec24f66e9ccb",
+    "title": "Tastefully Yours",
+    "year": 2025,
+    "status": "watched"
   }
 ]
 ```
